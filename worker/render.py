@@ -1,4 +1,4 @@
-import json, os, pathlib, subprocess, tempfile, urllib.request, urllib.parse
+import json, math, os, pathlib, subprocess, tempfile, urllib.request, urllib.parse
 from urllib.parse import urlparse
 
 API = os.environ["API_BASE"].rstrip("/")
@@ -71,11 +71,24 @@ try:
             download(source["url"], source_path)
             normalized_path = root / ("normalized_%03d.mp4" % index)
             video_filter = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1"
+            start_seconds = source.get("startSeconds", 0)
+            end_seconds = source.get("endSeconds")
+            source_volume = source.get("sourceAudioVolume", 100)
+            if not isinstance(start_seconds, (int, float)) or not math.isfinite(start_seconds) or start_seconds < 0:
+                raise RuntimeError("A source clip has an invalid trim start.")
+            if end_seconds is not None and (not isinstance(end_seconds, (int, float)) or not math.isfinite(end_seconds) or end_seconds <= start_seconds):
+                raise RuntimeError("A source clip has an invalid trim end.")
+            if not isinstance(source_volume, (int, float)) or not math.isfinite(source_volume) or not 0 <= source_volume <= 100:
+                raise RuntimeError("A source clip has an invalid audio volume.")
             command = ["ffmpeg", "-hide_banner", "-y", "-i", str(source_path)]
             if has_audio(source_path):
-                command += ["-map", "0:v:0", "-map", "0:a:0"]
+                command += ["-map", "0:v:0", "-map", "0:a:0", "-af", "volume=%.3f" % (source_volume / 100)]
             else:
                 command += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0"]
+            if start_seconds > 0:
+                command += ["-ss", "%.3f" % start_seconds]
+            if end_seconds is not None:
+                command += ["-t", "%.3f" % (end_seconds - start_seconds)]
             command += ["-vf", video_filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-shortest", "-movflags", "+faststart", str(normalized_path)]
             subprocess.run(command, check=True, timeout=5 * 60 * 60)
             normalized.append(normalized_path)
@@ -84,12 +97,34 @@ try:
         listing = root / "concat.txt"
         entries = ["file '%s'" % path.as_posix().replace("'", "'\\''") for path in normalized]
         listing.write_text("\n".join(entries) + "\n", encoding="utf-8")
+        duration = 0.0
+        for path in normalized:
+            probe_part = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)], check=True, capture_output=True, text=True, timeout=30)
+            duration += float(probe_part.stdout.strip())
+        if not math.isfinite(duration) or duration <= 0:
+            raise RuntimeError("The assembled timeline duration is invalid.")
         output = root / "render.mp4"
         command = ["ffmpeg", "-hide_banner", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
         if manifest.get("audio"):
             soundtrack = root / "soundtrack.bin"
-            download(manifest["audio"]["url"], soundtrack)
-            command += ["-stream_loop", "-1", "-i", str(soundtrack), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+            audio_meta = manifest["audio"]
+            download(audio_meta["url"], soundtrack)
+            volume = audio_meta.get("volume", 100)
+            start_at = audio_meta.get("startAtSeconds", 0)
+            fade_seconds = audio_meta.get("fadeSeconds", 0.5)
+            if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in (volume, start_at, fade_seconds)) or not 0 <= volume <= 100 or start_at < 0 or not 0 <= fade_seconds <= 10:
+                raise RuntimeError("The soundtrack timeline settings are invalid.")
+            audio_filters = []
+            delay_ms = int(start_at * 1000)
+            if delay_ms:
+                audio_filters.append("adelay=%d|%d" % (delay_ms, delay_ms))
+            audio_filters.append("volume=%.3f" % (volume / 100))
+            if fade_seconds > 0:
+                audio_filters.append("afade=t=in:st=%.3f:d=%.3f" % (start_at, fade_seconds))
+                fade_out_duration = min(fade_seconds, max(0.05, duration - start_at))
+                fade_out_start = max(start_at, duration - fade_out_duration)
+                audio_filters.append("afade=t=out:st=%.3f:d=%.3f" % (fade_out_start, fade_out_duration))
+            command += ["-stream_loop", "-1", "-i", str(soundtrack), "-map", "0:v:0", "-map", "1:a:0", "-filter:a", ",".join(audio_filters), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]
         else:
             command += ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"]
         command += ["-movflags", "+faststart", str(output)]
