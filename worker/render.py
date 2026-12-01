@@ -141,7 +141,7 @@ try:
             raise RuntimeError("Output is empty, has invalid duration, or exceeds 500 MB.")
 
         progress(82, "Uploading the completed video to private project storage")
-        ticket = post("/_api/render-worker/upload", {"jobId": JOB, "sizeBytes": size})
+        ticket = post("/_api/render-worker/output-ticket", {"jobId": JOB, "sizeBytes": size})
         if not ticket.get("ok"):
             raise RuntimeError(ticket.get("error", "Private upload ticket failed."))
         request = urllib.request.Request(
