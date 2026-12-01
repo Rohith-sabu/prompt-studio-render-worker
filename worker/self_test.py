@@ -6,12 +6,8 @@ import tempfile
 
 def run(args):
     result = subprocess.run(
-        args,
-        check=False,
-        timeout=120,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        args, check=False, timeout=120,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     if result.returncode:
         raise RuntimeError(
@@ -25,10 +21,8 @@ with tempfile.TemporaryDirectory(prefix="prompt-studio-self-test-") as folder:
     root = pathlib.Path(folder)
     clip_a, clip_b = root / "a.mp4", root / "b.mp4"
     trimmed_a, trimmed_b = root / "trim_a.mp4", root / "trim_b.mp4"
-    listing = root / "concat.txt"
-    joined = root / "joined.mp4"
-    soundtrack = root / "music.wav"
-    output = root / "final.mp4"
+    listing, joined = root / "concat.txt", root / "joined.mp4"
+    soundtrack, output = root / "music.wav", root / "final.mp4"
 
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30",
@@ -50,12 +44,7 @@ with tempfile.TemporaryDirectory(prefix="prompt-studio-self-test-") as folder:
          "-af", "volume=1.000", "-c:v", "libx264", "-c:a", "aac",
          str(trimmed_b)])
 
-    # The concat demuxer requires one real newline-delimited file entry per clip.
-    listing.write_text(
-        "file '%s'\\nfile '%s'\\n" % (trimmed_a.as_posix(), trimmed_b.as_posix()),
-        encoding="utf-8",
-    )
-    # Convert the escaped separators to actual line breaks for FFmpeg.
+    # FFmpeg concat demuxer requires actual newline-separated file entries.
     listing.write_text(
         "file '%s'\nfile '%s'\n" % (trimmed_a.as_posix(), trimmed_b.as_posix()),
         encoding="utf-8",
